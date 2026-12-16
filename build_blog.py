@@ -40,6 +40,8 @@ DISCLOSURE = """  <section class="tool-note">
     <p>I build <a href="https://norahpacker.com/?utm_source=blog&amp;utm_medium=disclosure&amp;utm_content={slug}">NorahPacker</a>, a Windows packaging tool for Intune that automates the loop described above. Everything in this article works without it.</p>
   </section>"""
 
+HARNESS_PARA = """  <p>The .wsb and runner from this guide are packaged as a small open-source script: <a href="https://github.com/brycessanders-a11y/intunewin-sandbox-test">intunewin-sandbox-test</a> on GitHub. Put install.ps1, uninstall.ps1 and detect.ps1 in a folder; it runs them in a throwaway Windows Sandbox and writes sandbox-result.json.</p>"""
+
 
 def transform(slug: str) -> str:
     raw = open(os.path.join(SRC, slug + ".html"), encoding="utf-8").read()
@@ -86,6 +88,9 @@ def transform(slug: str) -> str:
     # Replace the "About the author and the tool" pitch with the one-line end disclosure
     disc = DISCLOSURE.format(slug=slug)
     raw = re.sub(r'  <section class="tool-note">.*?</section>', disc, raw, count=1, flags=re.S)
+
+    if slug == "win32-sandbox-package-testing":
+        raw = raw.replace('  <section class="tool-note">', HARNESS_PARA + '\n  <section class="tool-note">', 1)
 
     # Nothing product-branded should survive outside the one disclosure link
     body = re.sub(r'<section class="tool-note">.*?</section>', "", raw, flags=re.S)
