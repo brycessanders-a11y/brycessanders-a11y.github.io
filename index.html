@@ -21,6 +21,8 @@
     <li><a href="articles/packaging-non-msi-apps-intune.html">Packaging non-MSI installers for Intune: EXE families, silent switches, and detection that works</a><p>MSI packages are the easy path: standard msiexec switches, product-code detection, standardized return codes. Everything else - the Inno, NSIS, Burn, and plain vendor EXEs that make up most of the real world - is a family problem. Each family has its own silent switches, its own exit-code behavior, and usually no product code for detection. Here is the map.</p></li>
     <li><a href="articles/win32-content-prep-tool-automation.html">Automating the Microsoft Win32 Content Prep Tool (IntuneWinAppUtil)</a><p>The Win32 Content Prep Tool is fine for one app. For twenty apps, or for the monthly update cycle, clicking through IntuneWinAppUtil.exe by hand is how you end up packaging the wrong folder at 5pm on a Friday. The tool is a command-line tool - treat it like one.</p></li>
   </ul>
+  <h2>Tools</h2>
+  <p><a href="https://github.com/brycessanders-a11y/intunewin-sandbox-test">intunewin-sandbox-test</a> - an open-source PowerShell harness that installs, detects and uninstalls a package in Windows Sandbox and writes a JSON result (MIT).</p>
 </main>
 <footer class="site-foot">
   <div>

@@ -144,6 +144,8 @@ def main():
   <ul class="post-list">
 {items}
   </ul>
+  <h2>Tools</h2>
+  <p><a href="https://github.com/brycessanders-a11y/intunewin-sandbox-test">intunewin-sandbox-test</a> - an open-source PowerShell harness that installs, detects and uninstalls a package in Windows Sandbox and writes a JSON result (MIT).</p>
 </main>
 {footer}
 </body>
