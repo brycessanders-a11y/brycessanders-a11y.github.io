@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Automating the Microsoft Win32 Content Prep Tool (IntuneWinAppUtil) | Bryce Sanders</title>
+<meta name="description" content="Script the IntuneWinAppUtil command line: every flag, a PowerShell wrapper for batch packaging, and what is really inside a .intunewin file.">
+<link rel="canonical" href="https://brycessanders-a11y.github.io/articles/win32-content-prep-tool-automation.html">
+<meta property="og:title" content="Automating the Microsoft Win32 Content Prep Tool (IntuneWinAppUtil)">
+<meta property="og:description" content="Script the IntuneWinAppUtil command line: every flag, a PowerShell wrapper for batch packaging, and what is really inside a .intunewin file.">
+<meta property="og:url" content="https://brycessanders-a11y.github.io/articles/win32-content-prep-tool-automation.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Bryce Sanders">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","headline":"Automating the Microsoft Win32 Content Prep Tool (IntuneWinAppUtil)","datePublished":"2026-12-15","author":{"@type":"Person","name":"Bryce Sanders"},"publisher":{"@type":"Person","name":"Bryce Sanders","url":"https://brycessanders-a11y.github.io/"},"mainEntityOfPage":"https://brycessanders-a11y.github.io/articles/win32-content-prep-tool-automation.html"}</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="site-head">
+  <a class="brand" href="../index.html">Bryce Sanders</a>
+  <nav>
+    <a href="../index.html">Writing</a>
+  </nav>
+</header>
+<main class="article">
+  <p class="kicker">Guide · December 15, 2026</p>
+  <h1>Automating the Microsoft Win32 Content Prep Tool (IntuneWinAppUtil)</h1>
+  <p class="lede">The Win32 Content Prep Tool is fine for one app. For twenty apps, or for the monthly update cycle, clicking through IntuneWinAppUtil.exe by hand is how you end up packaging the wrong folder at 5pm on a Friday. The tool is a command-line tool - treat it like one.</p>
+
+  <h2>What the tool does (and does not)</h2>
+  <p>The Microsoft Win32 Content Prep Tool takes a source folder and a setup file and produces a <code>.intunewin</code> file: the payload encrypted with AES-256, plus the metadata Intune needs to deploy it. It ships as a single executable that requires .NET Framework 4.7.2 or later, and Microsoft publishes it on GitHub (<a href="https://github.com/microsoft/Microsoft-Win32-Content-Prep-Tool" rel="nofollow">Microsoft-Win32-Content-Prep-Tool</a>; version 1.8.7 was current when this was written).</p>
+  <p>What it does <em>not</em> do is worth saying plainly, because the tool's name oversells it:</p>
+  <ul>
+    <li>It does not write detection rules for EXE packages. If the setup file is an MSI, the tool picks up the product information automatically; for EXEs you still write detection rules by hand in the admin center (see the <a href="intune-detection-rules">detection rules article</a>).</li>
+    <li>It does not upload to Intune. That is still the admin center, or a Graph API call of your own.</li>
+    <li>It does not test the install. A successful <code>.intunewin</code> only means the packaging succeeded, not that the installer runs silently on your fleet.</li>
+  </ul>
+  <p>One more documentation detail that matters for automation: the Intune admin center warns you when an app was packaged with an older version of the tool. Pin the latest IntuneWinAppUtil.exe on your build machine and update it deliberately, not accidentally.</p>
+
+  <h2>The command line</h2>
+  <p>Run with no arguments and the tool starts in interactive mode, which is fine for one-offs. For anything repeatable, use the flags:</p>
+  <table>
+    <thead><tr><th>Flag</th><th>Meaning</th></tr></thead>
+    <tbody>
+      <tr><td><code>-c</code></td><td>Source folder. <strong>Everything in this folder gets compressed into the package.</strong></td></tr>
+      <tr><td><code>-s</code></td><td>Setup file (the .exe or .msi inside the source folder).</td></tr>
+      <tr><td><code>-o</code></td><td>Output folder for the .intunewin. Created automatically if it does not exist.</td></tr>
+      <tr><td><code>-a</code></td><td>Catalog folder, for catalog-based packaging scenarios.</td></tr>
+      <tr><td><code>-q</code></td><td>Quiet mode. Overwrites existing output without asking.</td></tr>
+      <tr><td><code>-qq</code></td><td>Very quiet mode. Fully silent - the right choice in scripts, where a prompt would hang the job.</td></tr>
+      <tr><td><code>-v</code></td><td>Print the tool version.</td></tr>
+      <tr><td><code>-h</code></td><td>Help.</td></tr>
+    </tbody>
+  </table>
+  <p>The minimal invocation:</p>
+  <pre><code>IntuneWinAppUtil.exe -c "D:\src\MyApp" -s "MyApp.exe" -o "D:\intune-packages\MyApp" -qq</code></pre>
+  <p>The exit code is meaningful, so check it after every call. That is the whole automation story; everything else is hygiene around it.</p>
+
+  <h2>A wrapper that scales</h2>
+  <p>For a batch of apps, drive the tool from a list. This PowerShell wrapper validates inputs, packages each app, fails loudly on a nonzero exit, and writes a manifest with SHA-256 hashes you can use for upload tracking and change detection:</p>
+  <pre><code>$PrepTool = 'C:\Tools\IntuneWinAppUtil.exe'
+$OutRoot = 'D:\intune-packages'
+
+$apps = @(
+  [pscustomobject]@{ Name='AppA'; Source='D:\src\AppA'; Setup='AppA.exe' },
+  [pscustomobject]@{ Name='AppB'; Source='D:\src\AppB'; Setup='setup.msi' }
+)
+
+$manifest = foreach ($app in $apps) {
+  if (-not (Test-Path $app.Source)) { Write-Error "Missing source folder: $($app.Source)"; continue }
+  $setup = Join-Path $app.Source $app.Setup
+  if (-not (Test-Path $setup))     { Write-Error "Missing setup file: $setup";     continue }
+
+  $out = Join-Path $OutRoot $app.Name
+  &amp; $PrepTool -c $app.Source -s $setup -o $out -qq
+  if ($LASTEXITCODE -ne 0) { Write-Error "Packaging failed: $($app.Name) (exit $LASTEXITCODE)"; continue }
+
+  $win = Get-ChildItem $out -Filter *.intunewin | Select-Object -First 1
+  [pscustomobject]@{
+    App     = $app.Name
+    Package = $win.FullName
+    SizeMB  = [math]::Round($win.Length / 1MB, 1)
+    Sha256  = (Get-FileHash $win.FullName -Algorithm SHA256).Hash
+  }
+}
+
+$manifest | Export-Csv (Join-Path $OutRoot 'manifest.csv') -NoTypeInformation
+$manifest</code></pre>
+  <p>Run it from a scheduled task or a build server and you have ninety percent of a packaging pipeline: stable tool path, one output root, a manifest per run, and failures that stop the job instead of scrolling past.</p>
+
+  <h2>Pitfalls that bite later</h2>
+  <h3>1. The folder is the package</h3>
+  <p>Everything under <code>-c</code> is compressed into the .intunewin. The old installer, the temp files, the documentation folder, the 2GB of language packs you forgot about - all of it ships, and it counts against the 30 GB per-app size cap. Keep one clean source folder per app, and clean it before packaging, not after.</p>
+  <h3>2. The .intunewin is not secret</h3>
+  <p>Inside the file: a zip container with plaintext metadata (the detection XML - app name, setup file name, sizes - and an <code>EncryptionInfo</code> block containing the key material) alongside the AES-256-CBC encrypted payload. Microsoft's own guidance is to treat the output file like the source. The encryption protects content at rest in the cloud; it is not secrecy from someone who has the file, because the key ships inside it. Do not commit .intunewin files to public repositories, and do not hand-modify them - re-run the tool instead.</p>
+  <h3>3. Overwrites are silent</h3>
+  <p><code>-q</code> and <code>-qq</code> overwrite existing output without asking. In a batch script that is usually what you want; run interactively it is how you lose a package you meant to keep. Version your output folders or timestamps them.</p>
+  <h3>4. MSI and EXE are not the same job</h3>
+  <p>MSI setup files get their product information picked up automatically. EXE packages still need install command, uninstall command, and detection rules written by hand in the admin center. Packaging success is not deployability - the <a href="packaging-non-msi-apps-intune">non-MSI packaging article</a> covers the other half.</p>
+  <h3>5. Size limits are real</h3>
+  <p>Win32 app content is capped at 30 GB per app. If a package is approaching it, that is a signal to split or trim, not to bundle every optional component "just in case."</p>
+  <h3>6. Tool versions drift</h3>
+  <p>The admin center warns about packages built with older tool versions. When you update IntuneWinAppUtil.exe on the build machine, rebuild the packages you still maintain, or the warnings will start.</p>
+
+  <section class="tool-note">
+    <h2>Disclosure</h2>
+    <p>I build <a href="https://norahpacker.com/?utm_source=blog&amp;utm_medium=disclosure&amp;utm_content=win32-content-prep-tool-automation">NorahPacker</a>, a Windows packaging tool for Intune that automates the loop described above. Everything in this article works without it.</p>
+  </section>
+
+  <div class="sources">
+    <h2>Sources</h2>
+    <p>Microsoft: <a href="https://github.com/microsoft/Microsoft-Win32-Content-Prep-Tool" rel="nofollow">Win32 Content Prep Tool README</a> (command-line flags, .NET 4.7.2 requirement, treat-output-like-source guidance) and <a href="https://learn.microsoft.com/en-us/intune/app-management/deployment/add-win32" rel="nofollow">Add, assign, and monitor a Win32 app in Microsoft Intune</a> (30 GB cap, older-tool-version warning, interactive-install restrictions).</p>
+  </div>
+</main>
+<footer class="site-foot">
+  <div>
+    <p>&copy; 2026 Bryce Sanders. Personal notes on Windows packaging and Microsoft Intune.</p>
+    <p>Microsoft and Intune are trademarks of Microsoft Corporation. Not affiliated with Microsoft. Verify against current documentation before deploying.</p>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Testing a Win32 package in Windows Sandbox before you upload it | Bryce Sanders</title>
+<meta name="description" content="A Win32 package is not tested until install, detection and uninstall are all proven. How to smoke-test a package in Windows Sandbox, what the four assertions are, and what the sandbox cannot prove.">
+<link rel="canonical" href="https://brycessanders-a11y.github.io/articles/win32-sandbox-package-testing.html">
+<meta property="og:title" content="Testing a Win32 package in Windows Sandbox before you upload it">
+<meta property="og:description" content="A Win32 package is not tested until install, detection and uninstall are all proven. How to smoke-test a package in Windows Sandbox, and what the sandbox cannot prove.">
+<meta property="og:url" content="https://brycessanders-a11y.github.io/articles/win32-sandbox-package-testing.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Bryce Sanders">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","headline":"Testing a Win32 package in Windows Sandbox before you upload it","datePublished":"2026-12-15","author":{"@type":"Person","name":"Bryce Sanders"},"publisher":{"@type":"Person","name":"Bryce Sanders","url":"https://brycessanders-a11y.github.io/"},"mainEntityOfPage":"https://brycessanders-a11y.github.io/articles/win32-sandbox-package-testing.html"}</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="site-head">
+  <a class="brand" href="../index.html">Bryce Sanders</a>
+  <nav>
+    <a href="../index.html">Writing</a>
+  </nav>
+</header>
+<main class="article">
+  <p class="kicker">Guide &middot; December 15, 2026</p>
+  <h1>Testing a Win32 package in Windows Sandbox before you upload it</h1>
+  <p class="lede">An install that exits 0 is not a tested package. Intune runs your install command and then asks a detection rule whether the app is there, and either half can be wrong on its own. Windows Sandbox gives you a disposable machine to prove both halves, plus the uninstall, before the .intunewin ever reaches the admin center. Here is the loop, the four assertions it has to make, and what the sandbox still cannot tell you.</p>
+
+  <h2>What &quot;tested&quot; has to mean</h2>
+  <p>A Win32 package has four things to prove, and a screenshot of a successful installer proves none of them:</p>
+  <ol>
+    <li><strong>The detection rule is false on a clean machine.</strong> If the rule is already true before anything installs, Intune thinks the app is present and never runs your installer. That is how an app ships to a fleet and reaches nobody.</li>
+    <li><strong>The install command exits successfully.</strong> Not &quot;the app opened afterwards&quot; - the exact command line Intune will run, with the exit code Intune will read.</li>
+    <li><strong>The detection rule is true after the install.</strong> This is the pairing that fails most often: the installer works, the rule points at the wrong registry view or a path that never existed, and Intune re-offers the app every day.</li>
+    <li><strong>The uninstall command exits successfully and the detection rule goes false again.</strong> An uninstaller that leaves the detection marker behind makes the app impossible to remove from the Company Portal - Intune uninstalls it, the rule still says installed, and the app comes back.</li>
+  </ol>
+  <p>Those four assertions are the whole smoke test. Everything else - network, reboot, SYSTEM context - is a limitation to document, not a reason to skip the four.</p>
+
+  <h2>Why Windows Sandbox is the right disposable box</h2>
+  <p>Windows Sandbox starts a clean Windows environment from a snapshot of your own build, with nothing installed and no domain join. Close the window and everything in it is gone. That matches the two properties a package test needs: it starts clean (so &quot;detection is false before install&quot; means something) and it cannot damage your machine (so you can test an unknown vendor installer without a VM rollback).</p>
+  <p>It needs Windows 10 or 11 Pro, Enterprise or Education - Home does not include it - plus virtualization enabled in firmware. A .wsb configuration file controls the parts that matter here:</p>
+  <ul>
+    <li><strong>MappedFolders</strong> mounts a host folder into the sandbox. Mount the package folder <strong>read-only</strong>; the test copies the payload to a writable work folder inside the sandbox instead of installing from the mount.</li>
+    <li><strong>LogonCommand</strong> runs the test the moment the sandbox logs in, so the loop is one double-click.</li>
+    <li><strong>MemoryInMB</strong> and <strong>Networking</strong> are worth setting explicitly. Most packaging tests should run with networking disabled unless the installer genuinely needs to download something; a test that depends on a vendor URL is testing the vendor's availability, not your package.</li>
+  </ul>
+  <p>One honest caveat up front: the sandbox runs its session as <code>WDAGUtilityAccount</code>, an administrator user. Intune's device-context installs run as <strong>SYSTEM</strong>. That difference does not matter for most machine-wide installers, and it matters a lot for per-user installs - more on that below.</p>
+
+  <h2>The manual loop, step by step</h2>
+  <h3>1. Write the .wsb file</h3>
+  <p>Put the package payload in a folder (the .intunewin and its source files, or the extracted package) and mount that folder read-only. The logon command runs a runner script from the same mount:</p>
+  <pre><code>&lt;Configuration&gt;
+  &lt;Networking&gt;Disable&lt;/Networking&gt;
+  &lt;MemoryInMB&gt;4096&lt;/MemoryInMB&gt;
+  &lt;MappedFolders&gt;
+    &lt;MappedFolder&gt;
+      &lt;HostFolder&gt;C:\Packaging\MyApp\test&lt;/HostFolder&gt;
+      &lt;SandboxFolder&gt;C:\test&lt;/SandboxFolder&gt;
+      &lt;ReadOnly&gt;true&lt;/ReadOnly&gt;
+    &lt;/MappedFolder&gt;
+    &lt;MappedFolder&gt;
+      &lt;HostFolder&gt;C:\Packaging\MyApp\test\out&lt;/HostFolder&gt;
+      &lt;SandboxFolder&gt;C:\out&lt;/SandboxFolder&gt;
+      &lt;ReadOnly&gt;false&lt;/ReadOnly&gt;
+    &lt;/MappedFolder&gt;
+  &lt;/MappedFolders&gt;
+  &lt;LogonCommand&gt;
+    &lt;Command&gt;powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\test\sandbox-run.ps1&lt;/Command&gt;
+  &lt;/LogonCommand&gt;
+&lt;/Configuration&gt;</code></pre>
+
+  <h3>2. Write the runner</h3>
+  <p>The runner is deliberately boring: check detection, run install, check detection, run uninstall, check detection again, write a result file. The exit-code set is the part people get wrong. Intune's default mapping treats <code>0</code> and <code>1707</code> as success, <code>3010</code> as a soft reboot (the app installed, a restart is pending) and <code>1641</code> as a hard reboot. A test that fails on 3010 will reject a perfectly good MSI that asks for a reboot.</p>
+  <pre><code>$ErrorActionPreference = 'Stop'
+$work = Join-Path $env:TEMP 'np-smoke'
+New-Item -ItemType Directory -Path $work -Force | Out-Null
+Copy-Item 'C:\test\payload\*' $work -Recurse -Force
+
+$result = [ordered]@{
+  detectionBefore          = $null
+  installExit              = $null
+  detectionAfter           = $null
+  uninstallExit            = $null
+  detectionAfterUninstall  = $null
+  reason                   = ''
+}
+
+function Test-Detection {
+  # Replace with the rule you will actually put in Intune.
+  # Example: MSI product code presence.
+  $code = '{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}'
+  $paths = @(
+    "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$code",
+    "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\$code"
+  )
+  foreach ($p in $paths) { if (Test-Path -LiteralPath $p) { return $true } }
+  return $false
+}
+
+try {
+  $result.detectionBefore = Test-Detection
+  if ($result.detectionBefore) { throw 'detection rule is already true before install - the sandbox is not clean' }
+
+  $install = Start-Process -FilePath 'powershell.exe' -ArgumentList @(
+    '-NoProfile','-ExecutionPolicy','Bypass','-File', (Join-Path $work 'install.ps1')
+  ) -Wait -PassThru
+  $result.installExit = $install.ExitCode
+  if ($install.ExitCode -notin 0, 1707, 3010, 1641) {
+    throw "install exited $($install.ExitCode)"
+  }
+
+  $result.detectionAfter = Test-Detection
+  if (-not $result.detectionAfter) { throw 'detection rule is still false after a successful install' }
+
+  $uninstall = Start-Process -FilePath 'powershell.exe' -ArgumentList @(
+    '-NoProfile','-ExecutionPolicy','Bypass','-File', (Join-Path $work 'uninstall.ps1')
+  ) -Wait -PassThru
+  $result.uninstallExit = $uninstall.ExitCode
+  if ($uninstall.ExitCode -notin 0, 3010, 1641) {
+    throw "uninstall exited $($uninstall.ExitCode)"
+  }
+
+  $result.detectionAfterUninstall = Test-Detection
+  if ($result.detectionAfterUninstall) { throw 'detection rule is still true after uninstall' }
+}
+catch {
+  $result.reason = $_.Exception.Message
+}
+
+$result | ConvertTo-Json -Depth 4 | Set-Content (Join-Path 'C:\out' 'sandbox-result.json') -Encoding UTF8</code></pre>
+  <p>The payload mount is read-only on purpose; the second mount (<code>C:\out</code>) is the only writable one, and the result goes there because anything written to the sandbox's own temp directory dies with the sandbox.</p>
+
+  <h3>3. Run it and read the result</h3>
+  <p>Double-click the .wsb, wait for the sandbox to boot, and watch the console window. When it closes, the JSON next to your package is the verdict: four fields, each with the value the assertion needed. A pass is all four populated and the reason empty. Anything else is a package problem, not a flaky test - fix it before upload.</p>
+
+  <h2>The failures this loop catches</h2>
+  <h3>Detection true before install</h3>
+  <p>The classic: a leftover rule pointing at a path that exists on the base image (a shared runtime, a Microsoft component, a folder every machine has). Intune sees &quot;installed&quot; and never runs your installer. The sandbox is clean, so this fails loudly instead of silently on one machine out of two hundred.</p>
+  <h3>Install exits 3010 and the test calls it a failure</h3>
+  <p>The MSI installs correctly and asks for a restart. A naive runner treats the nonzero exit as a fail and the package gets rejected. Accept <code>3010</code> and <code>1641</code>, and remember the sandbox does not reboot - if the installer defers work to a post-reboot phase, that phase is untested.</p>
+  <h3>The 32-bit registry view</h3>
+  <p>A 32-bit installer writes its uninstall key to <code>HKLM\SOFTWARE\WOW6432Node\...</code>. A detection rule on the 64-bit view never matches, install succeeds, Intune reports not installed and re-runs the install on every sync. Check both views in the sandbox exactly the way the Intune rule will, then check the rule's &quot;32-bit app on 64-bit clients&quot; toggle against where the installer actually wrote.</p>
+  <h3>The uninstaller that leaves the marker</h3>
+  <p>The install was fine and detection was fine, so the package looked done. The uninstaller removes the program files but not the registry marker your rule depends on. After the uninstall, detection is still true, and the app cannot be retired from the Company Portal. This is the assertion most hand tests skip, and the one the fourth field in the result exists for.</p>
+  <h3>Per-user installs in a machine-context test</h3>
+  <p>If the installer only offers a per-user install, the sandbox's administrator session is the wrong context. Either test it in a user-context sandbox session (and set Intune's install behavior to User), or accept that the sandbox proves the installer runs but not that the detection rule sees what the user's install leaves behind. Rules that read <code>HKCU</code> under a SYSTEM-context install see nothing.</p>
+
+  <h2>What the sandbox cannot prove</h2>
+  <ul>
+    <li><strong>Reboot behaviour.</strong> A 3010 means &quot;installed, restart pending&quot;. If the app only finishes configuring after the restart, the sandbox never sees that state.</li>
+    <li><strong>SYSTEM context.</strong> The sandbox session is an admin user, not the Intune management extension's SYSTEM account. Machine-wide installs usually behave identically; per-user and profile-dependent ones do not.</li>
+    <li><strong>The Intune agent itself.</strong> Detection evaluation, retry policy, the 24-hour re-offer and the Company Portal experience all live on a real managed device. The sandbox proves the package, not the assignment.</li>
+    <li><strong>Drivers.</strong> Driver packages install into the driver store and need a reboot to bind. Test those on a VM with a reboot cycle; a sandbox run cannot finish them.</li>
+    <li><strong>Network dependencies.</strong> If the installer downloads a payload at install time, disabling the sandbox network makes it fail - which is useful to know, but test the online path separately.</li>
+  </ul>
+  <p>None of that makes the smoke test optional. It moves the remaining risk to a short, named list instead of leaving it to the first pilot user.</p>
+
+  <h2>Binding the test to the artifact</h2>
+  <p>A test result that does not name the package it tested is a story. Hash the .intunewin with SHA-256 when the test runs, store the hash in the result file, and re-hash the artifact at upload time. If the package changed after the test - a rebuilt wrapper, a different installer - the old result does not apply, and the upload should say so rather than trust a filename.</p>
+  <pre><code>Get-FileHash .\MyApp.intunewin -Algorithm SHA256 | Select-Object -ExpandProperty Hash</code></pre>
+  <p>That is also the difference between a smoke test and a checkbox: the gate can refuse an artifact whose recorded test is for a different hash, instead of asking a human whether they remember testing it.</p>
+
+  <section class="tool-note">
+    <h2>Disclosure</h2>
+    <p>I build <a href="https://norahpacker.com/?utm_source=blog&amp;utm_medium=disclosure&amp;utm_content=win32-sandbox-package-testing">NorahPacker</a>, a Windows packaging tool for Intune that automates the loop described above. Everything in this article works without it.</p>
+  </section>
+
+  <div class="sources">
+    <h2>Sources</h2>
+    <p>Microsoft: <a href="https://learn.microsoft.com/en-us/intune/app-management/deployment/add-win32" rel="nofollow">Add, assign, and monitor a Win32 app in Microsoft Intune</a> (install/uninstall commands, return-code types and default mappings, detection behaviour, 30 GB app cap) and <a href="https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-configure-using-wsb-file" rel="nofollow">Use and configure Windows Sandbox</a> (.wsb mapped folders, logon command, networking, memory). Return-code values and detection-rule behaviour were verified against Microsoft's documentation and field practice; verify against current documentation before deploying.</p>
+  </div>
+</main>
+<footer class="site-foot">
+  <div>
+    <p>&copy; 2026 Bryce Sanders. Personal notes on Windows packaging and Microsoft Intune.</p>
+    <p>Microsoft and Intune are trademarks of Microsoft Corporation. Not affiliated with Microsoft. Verify against current documentation before deploying.</p>
+  </div>
+</footer>
+</body>
+</html>

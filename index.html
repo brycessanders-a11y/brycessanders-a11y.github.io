@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Bryce Sanders - notes on Windows packaging and Intune</title>
+<meta name="description" content="Notes on packaging Windows apps for Microsoft Intune: detection rules, installer switches, and testing packages in Windows Sandbox.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="site-head">
+  <a class="brand" href="index.html">Bryce Sanders</a>
+  <nav><a href="index.html">Writing</a></nav>
+</header>
+<main class="article">
+  <h1>Notes on Windows packaging and Intune</h1>
+  <p class="lede">Things I have had to work out for myself: detection rules that tell the truth, installer switches for the common EXE families, and how to prove a package in Windows Sandbox before it goes anywhere.</p>
+  <ul class="post-list">
+    <li><a href="articles/win32-sandbox-package-testing.html">Testing a Win32 package in Windows Sandbox before you upload it</a><p>An install that exits 0 is not a tested package. Intune runs your install command and then asks a detection rule whether the app is there, and either half can be wrong on its own. Windows Sandbox gives you a disposable machine to prove both halves, plus the uninstall, before the .intunewin ever reaches the admin center. Here is the loop, the four assertions it has to make, and what the sandbox still cannot tell you.</p></li>
+    <li><a href="articles/intune-detection-rules.html">Intune Win32 detection rules: how to write rules that do not lie</a><p>The detection rule is the only thing standing between your Win32 app and a fleet that reinstalls, flaps, or silently stays on an old version. Get it right once and you never think about it again. Get it wrong and you spend afternoons reading AppEnforcer logs. Here is how the rules actually work, and the four ways they lie.</p></li>
+    <li><a href="articles/packaging-non-msi-apps-intune.html">Packaging non-MSI installers for Intune: EXE families, silent switches, and detection that works</a><p>MSI packages are the easy path: standard msiexec switches, product-code detection, standardized return codes. Everything else - the Inno, NSIS, Burn, and plain vendor EXEs that make up most of the real world - is a family problem. Each family has its own silent switches, its own exit-code behavior, and usually no product code for detection. Here is the map.</p></li>
+    <li><a href="articles/win32-content-prep-tool-automation.html">Automating the Microsoft Win32 Content Prep Tool (IntuneWinAppUtil)</a><p>The Win32 Content Prep Tool is fine for one app. For twenty apps, or for the monthly update cycle, clicking through IntuneWinAppUtil.exe by hand is how you end up packaging the wrong folder at 5pm on a Friday. The tool is a command-line tool - treat it like one.</p></li>
+  </ul>
+</main>
+<footer class="site-foot">
+  <div>
+    <p>&copy; 2026 Bryce Sanders. Personal notes on Windows packaging and Microsoft Intune.</p>
+    <p>Microsoft and Intune are trademarks of Microsoft Corporation. Not affiliated with Microsoft. Verify against current documentation before deploying.</p>
+  </div>
+</footer>
+</body>
+</html>

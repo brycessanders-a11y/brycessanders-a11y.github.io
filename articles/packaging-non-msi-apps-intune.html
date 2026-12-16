@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Packaging Non-MSI Installers for Intune: EXE Families, Silent Switches, Detection | Bryce Sanders</title>
+<meta name="description" content="Inno, NSIS, Burn, Squirrel, and unknown vendor EXEs: the silent-switch table, exit-code traps, detection without a product code, and using winget manifests to stop guessing.">
+<link rel="canonical" href="https://brycessanders-a11y.github.io/articles/packaging-non-msi-apps-intune.html">
+<meta property="og:title" content="Packaging Non-MSI Installers for Intune: EXE Families, Silent Switches, Detection">
+<meta property="og:description" content="Inno, NSIS, Burn, Squirrel, and unknown vendor EXEs: the silent-switch table, exit-code traps, detection without a product code, and using winget manifests.">
+<meta property="og:url" content="https://brycessanders-a11y.github.io/articles/packaging-non-msi-apps-intune.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Bryce Sanders">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","headline":"Packaging Non-MSI Installers for Intune: EXE Families, Silent Switches, Detection","datePublished":"2026-12-15","author":{"@type":"Person","name":"Bryce Sanders"},"publisher":{"@type":"Person","name":"Bryce Sanders","url":"https://brycessanders-a11y.github.io/"},"mainEntityOfPage":"https://brycessanders-a11y.github.io/articles/packaging-non-msi-apps-intune.html"}</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="site-head">
+  <a class="brand" href="../index.html">Bryce Sanders</a>
+  <nav>
+    <a href="../index.html">Writing</a>
+  </nav>
+</header>
+<main class="article">
+  <p class="kicker">Guide · December 15, 2026</p>
+  <h1>Packaging non-MSI installers for Intune: EXE families, silent switches, and detection that works</h1>
+  <p class="lede">MSI packages are the easy path: standard msiexec switches, product-code detection, standardized return codes. Everything else - the Inno, NSIS, Burn, and plain vendor EXEs that make up most of the real world - is a family problem. Each family has its own silent switches, its own exit-code behavior, and usually no product code for detection. Here is the map.</p>
+
+  <h2>Intune's non-negotiables</h2>
+  <p>Before the families, the constraints that make non-MSI packaging hard:</p>
+  <ul>
+    <li><strong>Silent or nothing.</strong> Intune does not support interactive installations. Microsoft explicitly calls out that tools which try to force installer UI into the signed-in user's session (serviceui.exe-style workarounds) are unsupported and behave unpredictably. If an installer cannot run silently, it does not belong in a Win32 app as-is.</li>
+    <li><strong>Commands plus detection are the whole contract.</strong> The install command, the uninstall command, and a detection rule that flips truthfully. Miss one and the app flaps, loops, or reports a state it is not in.</li>
+    <li><strong>Return codes are configurable.</strong> Intune lets you classify exit codes as Success, Failed, Hard reboot, Soft reboot, or Retry (three attempts, five minutes apart). The classic trap is 3010 - "success, reboot required" - which must be classified as success or every deployment reads as a failure.</li>
+  </ul>
+
+  <h2>The families and their switches</h2>
+  <p>Most Windows installers you will meet are one of these families. The switch column is what actually works; the rest is vendor roulette.</p>
+  <table>
+    <thead><tr><th>Family</th><th>Silent install</th><th>Notes</th></tr></thead>
+    <tbody>
+      <tr><td>MSI</td><td><code>msiexec /i app.msi /qn /norestart</code></td><td>The easy path. <code>/passive</code> if you want a progress UI.</td></tr>
+      <tr><td>Inno Setup</td><td><code>setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART</code></td><td><code>/SILENT</code> shows a progress window; <code>/VERYSILENT</code> shows nothing. Microsoft's winget docs list both.</td></tr>
+      <tr><td>NSIS (Nullsoft)</td><td><code>setup.exe /S</code></td><td>Case-sensitive. Uninstall via the UninstallString registry entry, also with <code>/S</code>.</td></tr>
+      <tr><td>WiX Burn bundles</td><td><code>bundle.exe /quiet /norestart</code></td><td>Burn bundles chain MSIs and EXEs. Uninstall usually needs the bundle's own UninstallString rather than a fixed flag.</td></tr>
+      <tr><td>Squirrel</td><td><code>app.exe --silent</code></td><td>The Electron-app family. Often per-user; watch the context trap below.</td></tr>
+      <tr><td>InstallShield</td><td><code>setup.exe /s</code></td><td>Varies by package; some builds need <code>/s /v"/qn"</code>.</td></tr>
+      <tr><td>Unknown vendor EXE</td><td>No safe default</td><td>Vendor docs first, then <code>-?</code> or <code>/?</code>, then the winget manifest (below). Some EXEs have no silent mode at all.</td></tr>
+    </tbody>
+  </table>
+  <p>To identify the family when nobody told you: look for strings inside the executable ("Inno Setup", "Nullsoft"), check the vendor's deployment page, or read the <code>InstallerType</code> field in the winget manifest - the values include <code>exe</code>, <code>msi</code>, <code>msix</code>, <code>inno</code>, <code>wix</code>, <code>nullsoft</code>, <code>appx</code>, and <code>font</code>, with <code>burn</code>, <code>portable</code>, <code>zip</code>, and <code>msstore</code> supported by the winget client.</p>
+
+  <h2>Exit codes are half the problem</h2>
+  <p>Exit code 0 means success. 3010 means success plus a reboot is required - classify it as success in Intune, never as failure. Nonzero means failure - usually.</p>
+  <p>"Usually" is the problem. Some installers exit nonzero after installing correctly (a cleanup step fails, a service does not stop fast enough), and some exit 0 after failing. When the exit code lies, your deployment reports lie with it: the app either loops through reinstall attempts or shows as installed when it is not. This is why testing the installer in a VM or sandbox is not optional advice - it is the only way to learn what the exit code actually means for <em>this</em> package on <em>your</em> baseline.</p>
+
+  <h2>Detection without a product code</h2>
+  <p>EXE packages do not get an MSI product code, so detection has to rest on what the installer leaves behind:</p>
+  <ul>
+    <li><strong>A versioned registry value</strong> - compare with greater-than-or-equal so updates do not break the rule (the <a href="intune-detection-rules">detection rules article</a> goes deep on this).</li>
+    <li><strong>A versioned file</strong> - a file-version rule with <code>&gt;=</code> on the main executable.</li>
+    <li><strong>A folder that appears only after a successful install</strong> - existence works here, but only if the folder is genuinely created on success and removed on uninstall.</li>
+  </ul>
+  <p>When the installer leaves nothing stable, the standard pattern is a <strong>wrapper</strong>: a small bootstrapper that runs the real installer silently, checks the exit code, and writes a marker - for example a registry value holding the installed version - only on success. That marker becomes the detection rule, and because it changes with every version, updates stay visible.</p>
+  <p>Two caveats that will bite you if skipped:</p>
+  <ol>
+    <li><strong>Registry view.</strong> Write the marker to the 64-bit view explicitly. Ambient writes from a 32-bit process context land in <code>HKLM\Software\WOW6432Node</code>, and a detection rule pointed at the 64-bit view will never see them - the app installs, works, and Intune reports not installed forever. In .NET that means opening the base key with the 64-bit option; in PowerShell, use the <code>RegistryView.Registry64</code> base key.</li>
+    <li><strong>Per-user versus SYSTEM.</strong> Device-context installs run as SYSTEM. A marker written to <code>HKCU</code> or a user profile is invisible to that evaluation. Per-user installers need install behavior set to User and a rule that matches the user context.</li>
+  </ol>
+  <p>The custom detection script is the escape hatch for anything else: exit code 0 plus STDOUT data means installed, and any STDERR output flips detection to not installed even when the other two are perfect. Powerful, but keep the script's stderr clean and test it as SYSTEM, not as your admin user.</p>
+
+  <h2>The winget shortcut</h2>
+  <p>If an app is in winget, a silent switch exists and is documented - the community repository requires silent-install support for every package it accepts. That makes winget's <a href="https://learn.microsoft.com/en-us/windows/package-manager/package/manifest" rel="nofollow">manifests</a> the best available answer to "what switches does this EXE take?"</p>
+  <p>Each manifest is a YAML file in the winget-pkgs repository that tells you:</p>
+  <ul>
+    <li><code>InstallerType</code> - the family (inno, nullsoft, wix, msi, exe, ...).</li>
+    <li><code>InstallerSwitches</code> - the silent flags (<code>Silent</code>, <code>SilentWithProgress</code>) and success exit codes.</li>
+    <li><code>InstallerUrl</code> and <code>InstallerSha256</code> - the exact installer file and its hash.</li>
+    <li><code>PackageVersion</code> - the version the manifest describes.</li>
+  </ul>
+  <p>To pull the installer itself: <code>winget download &lt;PackageIdentifier&gt;</code> (add <code>-v</code> to pin a version, <code>--override</code> to pass extra arguments). You still package it with the Content Prep Tool and write detection rules - winget gives you the switch, not the deployment. Several community tools do the winget-to-Intune loop (WingetIntunePackager, IntuneWin32Deployer, WinTuner, IntuneGet), each with different tradeoffs in openness and testing.</p>
+
+  <h2>What this route does not cover</h2>
+  <p>Honest limits, because pretending otherwise is how admins lose an afternoon:</p>
+  <ul>
+    <li><strong>MSIX and AppX</strong> are a different Intune app type with a different pipeline. Do not force them through the Win32 route.</li>
+    <li><strong>Per-user-only installers</strong> do not fit the system-context deployment model cleanly. If the vendor only offers a user-scope install, plan for User install behavior and user-context detection, or find a machine-wide alternative.</li>
+    <li><strong>EXEs with no silent mode</strong> cannot be packaged as-is. That is a repackaging conversation - tools like Advanced Installer, Robopack, or MSIX wrapping - not a packaging one. No switch, no deployment; anyone selling you around that is selling you a support ticket.</li>
+  </ul>
+
+  <section class="tool-note">
+    <h2>Disclosure</h2>
+    <p>I build <a href="https://norahpacker.com/?utm_source=blog&amp;utm_medium=disclosure&amp;utm_content=packaging-non-msi-apps-intune">NorahPacker</a>, a Windows packaging tool for Intune that automates the loop described above. Everything in this article works without it.</p>
+  </section>
+
+  <div class="sources">
+    <h2>Sources</h2>
+    <p>Microsoft: <a href="https://learn.microsoft.com/en-us/intune/app-management/deployment/add-win32" rel="nofollow">Add, assign, and monitor a Win32 app in Microsoft Intune</a> (silent-install requirement, unsupported interactive workarounds, return-code types, detection rule semantics) and <a href="https://learn.microsoft.com/en-us/windows/package-manager/package/manifest" rel="nofollow">Create your package manifest</a> (InstallerType values, InstallerSwitches, silent-switch table, silent-install requirement for winget packages). Family switch behavior is from each family's own documentation and field practice.</p>
+  </div>
+</main>
+<footer class="site-foot">
+  <div>
+    <p>&copy; 2026 Bryce Sanders. Personal notes on Windows packaging and Microsoft Intune.</p>
+    <p>Microsoft and Intune are trademarks of Microsoft Corporation. Not affiliated with Microsoft. Verify against current documentation before deploying.</p>
+  </div>
+</footer>
+</body>
+</html>

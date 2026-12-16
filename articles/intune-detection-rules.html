@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Intune Win32 Detection Rules: How to Write Rules That Do Not Lie | Bryce Sanders</title>
+<meta name="description" content="Why Intune Win32 apps reinstall themselves, miss updates, or never report - and how to write detection rules (MSI, file, registry, script) that tell the truth.">
+<link rel="canonical" href="https://brycessanders-a11y.github.io/articles/intune-detection-rules.html">
+<meta property="og:title" content="Intune Win32 Detection Rules: How to Write Rules That Do Not Lie">
+<meta property="og:description" content="Why Intune Win32 apps reinstall themselves, miss updates, or never report - and how to write detection rules that tell the truth.">
+<meta property="og:url" content="https://brycessanders-a11y.github.io/articles/intune-detection-rules.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Bryce Sanders">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","headline":"Intune Win32 Detection Rules: How to Write Rules That Do Not Lie","datePublished":"2026-12-15","author":{"@type":"Person","name":"Bryce Sanders"},"publisher":{"@type":"Person","name":"Bryce Sanders","url":"https://brycessanders-a11y.github.io/"},"mainEntityOfPage":"https://brycessanders-a11y.github.io/articles/intune-detection-rules.html"}</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="site-head">
+  <a class="brand" href="../index.html">Bryce Sanders</a>
+  <nav>
+    <a href="../index.html">Writing</a>
+  </nav>
+</header>
+<main class="article">
+  <p class="kicker">Guide · December 15, 2026</p>
+  <h1>Intune Win32 detection rules: how to write rules that do not lie</h1>
+  <p class="lede">The detection rule is the only thing standing between your Win32 app and a fleet that reinstalls, flaps, or silently stays on an old version. Get it right once and you never think about it again. Get it wrong and you spend afternoons reading AppEnforcer logs. Here is how the rules actually work, and the four ways they lie.</p>
+
+  <h2>What a detection rule actually does</h2>
+  <p>When Intune evaluates a Win32 app on a device, it runs your detection rules to answer one question: is the app installed? That answer drives everything else. It decides whether the install command runs again, what Company Portal shows the user, and whether the app is offered again.</p>
+  <p>Three facts from Microsoft's documentation that matter in practice:</p>
+  <ul>
+    <li><strong>All rules must be met.</strong> If you add several detection rules, Intune requires every one of them to pass (AND, not OR). You can add up to 25.</li>
+    <li><strong>Not detected means offered again.</strong> If Intune decides the app is not present, it re-offers the app within roughly 24 hours for required assignments. A lying rule does not just hide state - it actively re-triggers installs.</li>
+    <li><strong>The rule is a statement about the machine, not about your installer.</strong> Your installer can succeed perfectly and the rule can still say "not installed." Intune does not care what the installer reported; it only believes what the rule finds.</li>
+  </ul>
+
+  <h2>The four rule types</h2>
+  <h3>MSI</h3>
+  <p>Product code based, with an optional MSI product version check. This rule type can be added only once. For packages where the setup file is an MSI, this is the default and usually the correct choice - the product code is written by Windows Installer itself, so it survives reboots and does not depend on a file path.</p>
+  <h3>File</h3>
+  <p>Detection by file or folder, with methods for existence, date, version, or size. You point it at a path (no special characters like <code>?</code> or <code>*</code>) and pick the method. There is also an "associated with a 32-bit app on 64-bit clients" option that expands path environment variables in the 32-bit context.</p>
+  <h3>Registry</h3>
+  <p>Detection based on a key or value, compared as a value, string, integer, or version. Key path accepts <code>HKLM\Software\...</code> style paths; the value name can be empty, in which case detection happens on the key itself (the default value is used for non-existence methods). The critical option here is <strong>"associated with a 32-bit app on 64-bit clients"</strong>: Yes searches the 32-bit registry (the WOW6432Node view) on 64-bit clients; No searches the 64-bit view. 32-bit clients always search the 32-bit registry. Get this toggle wrong and the rule never matches - more on that below.</p>
+  <h3>Custom detection script</h3>
+  <p>A PowerShell script replaces the manual rules. The app is detected when the script returns exit code 0 <em>and</em> writes data to STDOUT. Two behaviors surprise people: if the script exits nonzero, detection fails outright; and if <em>anything</em> is written to STDERR, detection is evaluated as not installed even when the exit code is 0 and STDOUT has data. Microsoft recommends UTF-8 BOM encoding. There is a run-as-32-bit toggle for scripts that need it.</p>
+  <p>The script option is the most powerful escape hatch and the biggest footgun. Use it when nothing else fits, and keep your script's stderr clean.</p>
+
+  <h2>The four ways rules lie</h2>
+  <h3>1. "File exists" on a stable path</h3>
+  <p>A rule that checks <code>C:\Program Files\MyApp\app.exe</code> exists is true after the first install and stays true forever - through every update, because the path does not change. Intune sees "installed" and never deploys the new version.</p>
+  <p><strong>Symptom:</strong> you ship 1.2, the fleet sits on 1.0 indefinitely, and the Intune admin center shows the app as installed everywhere. <strong>Fix:</strong> never rely on plain existence for an app you intend to update.</p>
+  <h3>2. Version equals</h3>
+  <p>A file-version or registry rule set to "equals 1.2.0" works right up until the app updates itself in place to 1.2.1 - a security patch, an auto-updater, anything. Now detection fails, Intune treats the app as not installed, and it runs your install command again with whatever package is assigned. If the assignment still points at 1.2.0, you have a downgrade loop.</p>
+  <p><strong>Symptom:</strong> "the app reinstalls itself" after patching; users see installers pop up on machines that are already fine. <strong>Fix:</strong> use greater-than or greater-than-or-equal comparisons, or key the rule on a value that changes with the version (a registry value holding the installed version, compared with <code>&gt;=</code>).</p>
+  <h3>3. The wrong registry view</h3>
+  <p>On 64-bit Windows, a 32-bit installer writing to <code>HKLM\Software\...</code> actually lands in <code>HKLM\Software\WOW6432Node\...</code>. If your detection rule points at the view the installer does not write to - or the 32-bit toggle is set wrong - the rule never matches, no matter how many times the app installs.</p>
+  <p><strong>Symptom:</strong> install succeeds, the app works, but Intune reports not installed and re-runs the install command on every sync. <strong>Check both views manually:</strong></p>
+  <pre><code>reg query "HKLM\Software\Vendor\App" /reg:32
+reg query "HKLM\Software\Vendor\App" /reg:64</code></pre>
+  <p>The rule has to look where the installer actually writes. The same trap applies in reverse if you write your own marker keys from a wrapper: ambient writes from a 32-bit context go to WOW6432Node, so write detection markers to the 64-bit view explicitly (the .NET API that forces it is <code>RegistryHive.LocalMachine</code> opened with the 64-bit option - in PowerShell, the <code>RegistryView.Registry64</code> base key).</p>
+  <h3>4. Per-user installs, SYSTEM-context detection</h3>
+  <p>Detection for device-context installs runs under the management extension as SYSTEM. Rules that read <code>HKCU</code> or a user profile path see nothing of the logged-on user's state. Per-user apps (the Spotify-style installers that only offer a user-scope install) need install behavior set to User <em>and</em> a rule that matches what that install actually leaves behind in the user context.</p>
+  <h3>Bonus: script detection that writes to stderr</h3>
+  <p>Covered above because it bites everyone once: exit code 0 plus STDOUT data means installed, but any STDERR output flips detection to not installed even when the other two are perfect. A chatty script that logs warnings to stderr will silently fail detection on every machine. Test your script's stderr explicitly, not just its exit code.</p>
+
+  <h2>Picking the right rule</h2>
+  <ul>
+    <li><strong>MSI package</strong> - MSI product code rule, plus the version check if you manage upgrades through Intune.</li>
+    <li><strong>EXE that leaves a versioned registry value</strong> - registry rule with a version or <code>&gt;=</code> comparison on that value.</li>
+    <li><strong>EXE with a versioned file</strong> - file-version rule with greater-than-or-equal.</li>
+    <li><strong>Nothing stable left behind</strong> - a wrapper that writes a marker key on success (see the non-MSI packaging article), or a custom detection script with clean stderr.</li>
+  </ul>
+  <p>The general principle: <strong>the rule's truth value should change when the app changes.</strong> Rules that stay true forever cannot see updates. Rules that flip on every patch will loop. You want a rule that tracks the installed version and only fails when the machine genuinely does not have (at least) the assigned version.</p>
+
+  <h2>Testing before you ship</h2>
+  <ul>
+    <li><strong>Run the rule's query manually, in both registry views</strong> (<code>reg query /reg:32</code> and <code>/reg:64</code>), and check file versions with <code>(Get-Item 'C:\...\app.exe').VersionInfo</code>. If your manual query disagrees with the rule, the rule is wrong.</li>
+    <li><strong>Test in the context the app runs in.</strong> Device-context installs run as SYSTEM; some hives and paths resolve differently there than in your admin session.</li>
+    <li><strong>Watch the client logs on a lab device.</strong> After installing, check <code>C:\ProgramData\Microsoft\IntuneManagementExtension\Logs</code> (AppEnforcer.log and IntuneManagementExtension.log) while the app evaluates. The detection result is logged there - it is the ground truth for "what does Intune think."</li>
+    <li><strong>Smoke-test both halves.</strong> A green install does not mean a green rule. The best test installs the package in a throwaway VM or Windows Sandbox and then runs the detection query against the result. That is the loop worth automating before upload.</li>
+  </ul>
+
+  <section class="tool-note">
+    <h2>Disclosure</h2>
+    <p>I build <a href="https://norahpacker.com/?utm_source=blog&amp;utm_medium=disclosure&amp;utm_content=intune-detection-rules">NorahPacker</a>, a Windows packaging tool for Intune that automates the loop described above. Everything in this article works without it.</p>
+  </section>
+
+  <div class="sources">
+    <h2>Sources</h2>
+    <p>Microsoft: <a href="https://learn.microsoft.com/en-us/intune/app-management/deployment/add-win32" rel="nofollow">Add, assign, and monitor a Win32 app in Microsoft Intune</a> (detection rule types, AND semantics, 24-hour re-offer, script exit-code/stdout/stderr behavior, 32-bit registry options, 30 GB app cap). Intune Management Extension log paths are from the client's own logging documentation and field practice.</p>
+  </div>
+</main>
+<footer class="site-foot">
+  <div>
+    <p>&copy; 2026 Bryce Sanders. Personal notes on Windows packaging and Microsoft Intune.</p>
+    <p>Microsoft and Intune are trademarks of Microsoft Corporation. Not affiliated with Microsoft. Verify against current documentation before deploying.</p>
+  </div>
+</footer>
+</body>
+</html>
