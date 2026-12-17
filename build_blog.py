@@ -89,7 +89,7 @@ def transform(slug: str) -> str:
     disc = DISCLOSURE.format(slug=slug)
     raw = re.sub(r'  <section class="tool-note">.*?</section>', disc, raw, count=1, flags=re.S)
 
-    if slug == "win32-sandbox-package-testing":
+    if slug == "win32-sandbox-package-testing" and "intunewin-sandbox-test</a> on GitHub" not in raw:
         raw = raw.replace('  <section class="tool-note">', HARNESS_PARA + '\n  <section class="tool-note">', 1)
 
     # Nothing product-branded should survive outside the one disclosure link

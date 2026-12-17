@@ -161,7 +161,6 @@ $result | ConvertTo-Json -Depth 4 | Set-Content (Join-Path 'C:\out' 'sandbox-res
   <p>That is also the difference between a smoke test and a checkbox: the gate can refuse an artifact whose recorded test is for a different hash, instead of asking a human whether they remember testing it.</p>
 
   <p>The .wsb and runner from this guide are packaged as a small open-source script: <a href="https://github.com/brycessanders-a11y/intunewin-sandbox-test">intunewin-sandbox-test</a> on GitHub. Put install.ps1, uninstall.ps1 and detect.ps1 in a folder; it runs them in a throwaway Windows Sandbox and writes sandbox-result.json.</p>
-  <p>The .wsb and runner from this guide are packaged as a small open-source script: <a href="https://github.com/brycessanders-a11y/intunewin-sandbox-test">intunewin-sandbox-test</a> on GitHub. Put install.ps1, uninstall.ps1 and detect.ps1 in a folder; it runs them in a throwaway Windows Sandbox and writes sandbox-result.json.</p>
   <section class="tool-note">
     <h2>Disclosure</h2>
     <p>I build <a href="https://norahpacker.com/?utm_source=blog&amp;utm_medium=disclosure&amp;utm_content=win32-sandbox-package-testing">NorahPacker</a>, a Windows packaging tool for Intune that automates the loop described above. Everything in this article works without it.</p>
